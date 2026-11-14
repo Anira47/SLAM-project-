@@ -1,0 +1,208 @@
+<<<<<<< HEAD
+"""
+mapping.py
+Trajectory accumulation from relative poses (chaining VO across frames).
+"""
+
+import numpy as np
+
+
+def compose_pose(prev_R, prev_t, rel_R, rel_t):
+    """
+    Compose a new global pose given the previous global pose and a relative
+    transform (from visual odometry between consecutive frames).
+
+    Global pose = pose of the camera in frame 0's coordinate system.
+    Relative pose = transform from frame i to frame i+1 (what VO gives us).
+
+    Args:
+        prev_R, prev_t: previous global rotation (3x3) and translation (3x1)
+        rel_R, rel_t: relative rotation/translation from VO (frame i -> frame i+1)
+
+    Returns:
+        new_R, new_t: new global rotation and translation
+    """
+    new_R = prev_R @ rel_R
+    new_t = prev_t + prev_R @ rel_t
+    return new_R, new_t
+
+
+def run_trajectory(frames, K, detect_fn, match_fn, pose_fn, frame_step=1, verbose=True):
+    """
+    Run visual odometry across an entire sequence, accumulating global poses.
+
+    Args:
+        frames: list of (rgb_t, rgb_path, depth_t, depth_path) from load_associated_frames
+        K: camera intrinsic matrix
+        detect_fn: feature detection function (e.g., detect_orb_features)
+        match_fn: feature matching function (e.g., match_features)
+        pose_fn: pose estimation function (e.g., estimate_relative_pose)
+        frame_step: process every Nth frame (1 = every frame, higher = faster but less accurate)
+
+    Returns:
+        trajectory: list of (timestamp, R, t) for each processed frame,
+            starting with frame 0 at identity pose.
+        failed_frames: list of frame indices where pose estimation failed
+    """
+    from src.utils import load_rgbd_pair  # local import to avoid circular import issues
+
+    trajectory = []
+    failed_frames = []
+
+    # Initialize at identity (frame 0 defines the world origin)
+    global_R = np.eye(3)
+    global_t = np.zeros((3, 1))
+
+    indices = list(range(0, len(frames), frame_step))
+
+    prev_rgb, prev_depth = None, None
+    prev_kp, prev_des = None, None
+
+    for count, idx in enumerate(indices):
+        rgb_t, rgb_path, depth_t, depth_path = frames[idx]
+        rgb, depth = load_rgbd_pair(rgb_path, depth_path)
+        kp, des = detect_fn(rgb)
+
+        if count == 0:
+            # First frame: identity pose, nothing to match against yet
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+            prev_rgb, prev_depth, prev_kp, prev_des = rgb, depth, kp, des
+            continue
+
+        good_matches = match_fn(prev_des, des)
+
+        if len(good_matches) < 10:
+            if verbose:
+                print(f"Frame {idx}: too few matches ({len(good_matches)}), skipping.")
+            failed_frames.append(idx)
+            # Keep previous pose (assume no motion) rather than breaking the chain
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+            prev_rgb, prev_depth, prev_kp, prev_des = rgb, depth, kp, des
+            continue
+
+        R_rel, t_rel, inliers, num_valid_3d = pose_fn(prev_kp, kp, good_matches, prev_depth, K)
+
+        if R_rel is None:
+            if verbose:
+                print(f"Frame {idx}: pose estimation failed, skipping.")
+            failed_frames.append(idx)
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+        else:
+            global_R, global_t = compose_pose(global_R, global_t, R_rel, t_rel)
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+
+            if verbose and count % 20 == 0:
+                print(f"Frame {idx}/{len(frames)}: "
+                      f"{len(inliers)} inliers, "
+                      f"position=({global_t[0,0]:.3f}, {global_t[1,0]:.3f}, {global_t[2,0]:.3f})")
+
+        prev_rgb, prev_depth, prev_kp, prev_des = rgb, depth, kp, des
+
+    if verbose:
+        print(f"\nTrajectory complete: {len(trajectory)} poses, {len(failed_frames)} failed frames.")
+
+=======
+"""
+mapping.py
+Trajectory accumulation from relative poses (chaining VO across frames).
+"""
+
+import numpy as np
+
+
+def compose_pose(prev_R, prev_t, rel_R, rel_t):
+    """
+    Compose a new global pose given the previous global pose and a relative
+    transform (from visual odometry between consecutive frames).
+
+    Global pose = pose of the camera in frame 0's coordinate system.
+    Relative pose = transform from frame i to frame i+1 (what VO gives us).
+
+    Args:
+        prev_R, prev_t: previous global rotation (3x3) and translation (3x1)
+        rel_R, rel_t: relative rotation/translation from VO (frame i -> frame i+1)
+
+    Returns:
+        new_R, new_t: new global rotation and translation
+    """
+    new_R = prev_R @ rel_R
+    new_t = prev_t + prev_R @ rel_t
+    return new_R, new_t
+
+
+def run_trajectory(frames, K, detect_fn, match_fn, pose_fn, frame_step=1, verbose=True):
+    """
+    Run visual odometry across an entire sequence, accumulating global poses.
+
+    Args:
+        frames: list of (rgb_t, rgb_path, depth_t, depth_path) from load_associated_frames
+        K: camera intrinsic matrix
+        detect_fn: feature detection function (e.g., detect_orb_features)
+        match_fn: feature matching function (e.g., match_features)
+        pose_fn: pose estimation function (e.g., estimate_relative_pose)
+        frame_step: process every Nth frame (1 = every frame, higher = faster but less accurate)
+
+    Returns:
+        trajectory: list of (timestamp, R, t) for each processed frame,
+            starting with frame 0 at identity pose.
+        failed_frames: list of frame indices where pose estimation failed
+    """
+    from src.utils import load_rgbd_pair  # local import to avoid circular import issues
+
+    trajectory = []
+    failed_frames = []
+
+    # Initialize at identity (frame 0 defines the world origin)
+    global_R = np.eye(3)
+    global_t = np.zeros((3, 1))
+
+    indices = list(range(0, len(frames), frame_step))
+
+    prev_rgb, prev_depth = None, None
+    prev_kp, prev_des = None, None
+
+    for count, idx in enumerate(indices):
+        rgb_t, rgb_path, depth_t, depth_path = frames[idx]
+        rgb, depth = load_rgbd_pair(rgb_path, depth_path)
+        kp, des = detect_fn(rgb)
+
+        if count == 0:
+            # First frame: identity pose, nothing to match against yet
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+            prev_rgb, prev_depth, prev_kp, prev_des = rgb, depth, kp, des
+            continue
+
+        good_matches = match_fn(prev_des, des)
+
+        if len(good_matches) < 10:
+            if verbose:
+                print(f"Frame {idx}: too few matches ({len(good_matches)}), skipping.")
+            failed_frames.append(idx)
+            # Keep previous pose (assume no motion) rather than breaking the chain
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+            prev_rgb, prev_depth, prev_kp, prev_des = rgb, depth, kp, des
+            continue
+
+        R_rel, t_rel, inliers, num_valid_3d = pose_fn(prev_kp, kp, good_matches, prev_depth, K)
+
+        if R_rel is None:
+            if verbose:
+                print(f"Frame {idx}: pose estimation failed, skipping.")
+            failed_frames.append(idx)
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+        else:
+            global_R, global_t = compose_pose(global_R, global_t, R_rel, t_rel)
+            trajectory.append((rgb_t, global_R.copy(), global_t.copy()))
+
+            if verbose and count % 20 == 0:
+                print(f"Frame {idx}/{len(frames)}: "
+                      f"{len(inliers)} inliers, "
+                      f"position=({global_t[0,0]:.3f}, {global_t[1,0]:.3f}, {global_t[2,0]:.3f})")
+
+        prev_rgb, prev_depth, prev_kp, prev_des = rgb, depth, kp, des
+
+    if verbose:
+        print(f"\nTrajectory complete: {len(trajectory)} poses, {len(failed_frames)} failed frames.")
+
+>>>>>>> db32d28cddb13c1672b02e738377eb04c38b33f6
+    return trajectory, failed_frames
