@@ -129,9 +129,21 @@ def to_grid(extents, pts):
     return np.column_stack([(pts[:, 0] - extents[0]) / RESOLUTION, (pts[:, 1] - extents[2]) / RESOLUTION])
 
 
-def navigate(cost_map, extents, planner, start, goal, seed, rng, max_steps=2500):
+def pick_shared_obstacle(cost_map, extents, start, goal, rng):
+    """ONE unexpected obstacle per scenario (on the A* path, where a detour exists), so every planner
+    is tested against the same obstacle. Returns an empty array if no such spot exists."""
+    nav = make_navigator(cost_map, extents, "astar", 0)
+    with contextlib.redirect_stdout(io.StringIO()):
+        path = nav.plan_global_path(to_metric(extents, start), to_metric(extents, goal))
+        idx = nav.find_bypassable_waypoint(path, rng=rng) if path else None
+    return np.array([path[idx]]) if idx is not None else np.empty((0, 2))
+
+
+def navigate(cost_map, extents, planner, start, goal, seed, rng, max_steps=2500, obstacle_xy=None):
     """Drive the planned path with DWA + Pure Pursuit; a random unexpected obstacle sits on it.
-    Also returns everything needed to draw the run (planned path, detour, driven path, obstacle)."""
+    Also returns everything needed to draw the run (planned path, detour, driven path, obstacle).
+    obstacle_xy: optional fixed obstacle (metric x, z; an empty array = no obstacle) so that several
+    planners can be compared against the SAME obstacle. None = pick a random bypassable spot."""
     nav = make_navigator(cost_map, extents, planner, seed)
     s, g = to_metric(extents, start), to_metric(extents, goal)
     quiet = io.StringIO()
@@ -140,8 +152,11 @@ def navigate(cost_map, extents, planner, start, goal, seed, rng, max_steps=2500)
         if path is None:
             return dict(reached=False, steps=0, obstacle=False, replans=0)
         planned = to_grid(extents, path)
-        idx = nav.find_bypassable_waypoint(path, rng=rng)      # random spot that CAN be bypassed
-        obstacle = np.array([path[idx]]) if idx is not None else np.empty((0, 2))
+        if obstacle_xy is not None:
+            obstacle = np.asarray(obstacle_xy, dtype=float).reshape(-1, 2)
+        else:
+            idx = nav.find_bypassable_waypoint(path, rng=rng)  # random spot that CAN be bypassed
+            obstacle = np.array([path[idx]]) if idx is not None else np.empty((0, 2))
         state = [s[0], s[1], 0.0, 0.0, 0.0]
         driven = [state[:2][:]]
         dt = DWA_CONFIG["dt"]
@@ -173,39 +188,60 @@ def navigate(cost_map, extents, planner, start, goal, seed, rng, max_steps=2500)
 
 
 def plot_navigation(cases, show_planners=PLANNERS):
-    """One row per trial, one column per planner: planned path, detour, driven path, obstacle."""
+    """Presentation-style figure: one row per trial, one column per planner.
+    Planned path (grey dashed), re-planned detour (orange dotted), robot's driven path (blue),
+    unexpected obstacle with its keep-out zone (red). Saved as random_navigation.png (200 dpi)."""
+    from matplotlib.colors import ListedColormap
+    from matplotlib.lines import Line2D
+    cmap = ListedColormap(["#ffffff", "#37474f"])                       # free = white, wall = slate
+    name_col = {"astar": "#455a64", "rrt": "#1e88e5", "rrt_star": "#2e7d32"}
+    dt = DWA_CONFIG["dt"]
     rows = len(cases)
-    fig, axes = plt.subplots(rows, len(show_planners), figsize=(4.8 * len(show_planners), 3.6 * rows),
-                             squeeze=False)
+    fig, axes = plt.subplots(rows, len(show_planners), figsize=(5.4 * len(show_planners), 4.3 * rows),
+                             squeeze=False, constrained_layout=True)
     for r, (cm, start, goal, navs) in enumerate(cases):
         for c, p in enumerate(show_planners):
             ax = axes[r][c]
-            ax.imshow(cm, cmap="Reds", origin="lower", vmin=0, vmax=1.5)
+            ax.imshow(cm > 0, cmap=cmap, origin="lower", interpolation="nearest", vmin=0, vmax=1)
+            ax.set_xticks([]); ax.set_yticks([])
+            for s in ax.spines.values():
+                s.set_color("#90a4ae")
             res = navs.get(p)
             if res and res.get("planned") is not None:
                 pl = res["planned"]
-                ax.plot(pl[:, 0], pl[:, 1], "--k", lw=1.8, label=f"{LABELS[p]} planned")
+                ax.plot(pl[:, 0], pl[:, 1], color="#9e9e9e", ls="--", lw=2, zorder=3)
                 if res["detour"] is not None:
-                    ax.plot(res["detour"][:, 0], res["detour"][:, 1], ":", color="orange", lw=2.5,
-                            label="re-planned detour")
-                ax.plot(res["driven"][:, 0], res["driven"][:, 1], "-b", lw=2.5, label="robot driven path")
+                    ax.plot(res["detour"][:, 0], res["detour"][:, 1], color="#fb8c00", ls=":", lw=3.2, zorder=5)
+                ax.plot(res["driven"][:, 0], res["driven"][:, 1], color="#0d47a1", lw=3, zorder=6,
+                        solid_capstyle="round")
                 if res["obstacle_xy"] is not None:
                     ox, oz = res["obstacle_xy"]
-                    ax.scatter([ox], [oz], c="red", s=90, zorder=6, label="unexpected obstacle")
-                    ax.add_patch(plt.Circle((ox, oz), res["keepout_cells"], fill=False, color="red", ls=":"))
-                status = "REACHED" if res["reached"] else "NOT reached"
-                ax.set_title(f"{LABELS[p]}: {status} ({res['steps']} steps)", fontsize=10,
-                             color="green" if res["reached"] else "crimson")
+                    ax.add_patch(plt.Circle((ox, oz), res["keepout_cells"], facecolor="#d32f2f", alpha=0.13,
+                                            edgecolor="#d32f2f", ls="--", lw=1.2, zorder=4))
+                    ax.scatter([ox], [oz], s=70, c="#d32f2f", edgecolor="white", linewidth=1.2, zorder=7)
+                ok = res["reached"]
+                ax.set_title(f"{LABELS[p]}   {'✓ reached' if ok else '✗ not reached'}"
+                             + (f"  ({res['steps'] * dt:.0f} s, {res['replans']} re-plan)" if ok else ""),
+                             fontsize=12, fontweight="bold", color=name_col[p] if ok else "#c62828")
             else:
-                ax.set_title(f"{LABELS[p]}: no path", fontsize=10, color="crimson")
-            ax.scatter(*start, c="cyan", s=80, zorder=7, edgecolor="k", label="start")
-            ax.scatter(*goal, c="lime", s=150, marker="*", zorder=7, edgecolor="k", label="goal")
-            ax.set_xticks([]); ax.set_yticks([])
-            if r == 0 and c == 0:
-                ax.legend(loc="upper right", fontsize=7)
-    fig.suptitle("Robot navigation with an unexpected obstacle (DWA + Pure Pursuit)")
-    plt.tight_layout()
-    plt.savefig("random_navigation.png", dpi=110)
+                ax.set_title(f"{LABELS[p]}   ✗ no path", fontsize=12, fontweight="bold", color="#c62828")
+            ax.scatter(*start, s=120, c="#43a047", edgecolor="white", linewidth=1.5, zorder=8)
+            ax.text(start[0], start[1], "S", ha="center", va="center", fontsize=7, color="white",
+                    fontweight="bold", zorder=9)
+            ax.scatter(*goal, s=260, marker="*", c="#fdd835", edgecolor="#4e342e", linewidth=1, zorder=8)
+        axes[r][0].set_ylabel(f"Scenario {r + 1}", fontsize=12, fontweight="bold")
+    handles = [
+        Line2D([], [], color="#43a047", marker="o", ls="", markersize=9, label="Start"),
+        Line2D([], [], color="#fdd835", marker="*", ls="", markersize=13, markeredgecolor="#4e342e", label="Goal"),
+        Line2D([], [], color="#9e9e9e", ls="--", lw=2, label="Planned path"),
+        Line2D([], [], color="#d32f2f", marker="o", ls="", markersize=8, label="Unexpected obstacle (dashed = keep-out zone)"),
+        Line2D([], [], color="#fb8c00", ls=":", lw=3, label="Re-planned detour"),
+        Line2D([], [], color="#0d47a1", lw=3, label="Robot's driven path"),
+    ]
+    fig.legend(handles=handles, loc="outside lower center", ncol=3, frameon=False, fontsize=10.5)
+    fig.suptitle("Robot navigation with an unexpected obstacle (DWA + Pure Pursuit)", fontsize=15,
+                 fontweight="bold")
+    plt.savefig("random_navigation.png", dpi=200)
     print("Saved random_navigation.png")
 
 
@@ -250,6 +286,7 @@ def main():
         row = []
         trial_paths = {}
         trial_nav = {}
+        shared_obstacle = pick_shared_obstacle(cost_map, extents, start, goal, rng) if args.navigate else None
         for p in PLANNERS:
             r = run_planner(cost_map, extents, p, start, goal, seed=int(rng.integers(1_000_000)))
             results[p].append(r)
@@ -258,7 +295,7 @@ def main():
                        if r["ok"] else f"{'FAIL':^17}")
             if args.navigate and r["ok"]:
                 nr = navigate(cost_map, extents, p, start, goal,
-                              seed=int(rng.integers(1_000_000)), rng=rng)
+                              seed=int(rng.integers(1_000_000)), rng=rng, obstacle_xy=shared_obstacle)
                 nav_results[p].append(nr)
                 trial_nav[p] = nr
         done += 1
@@ -294,7 +331,7 @@ def main():
                       f"mean steps {np.mean(steps) if steps else float('nan'):.0f} | "
                       f"obstacle placed in {sum(n['obstacle'] for n in ns)}/{len(ns)} runs | "
                       f"re-plans {sum(n['replans'] for n in ns)}")
-        print("(runs where no spot leaves room to drive around an obstacle are driven WITHOUT an obstacle)")
+        print("(every planner gets the SAME obstacle in a scenario; if no spot leaves room for a detour, no obstacle is placed)")
 
     # ---------------- plot ----------------
     if plot_cases:
