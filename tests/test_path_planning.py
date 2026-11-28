@@ -9,7 +9,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), ".."))
 
 import numpy as np
 import matplotlib.pyplot as plt
-from astar_planner import AStarPlanner
+from src.astar_planner import AStarPlanner
 
 def create_mock_cost_map(width=50, height=50):
     """Creates a 50x50 grid with some predefined obstacles."""
